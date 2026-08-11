@@ -91,8 +91,46 @@ function requiredKmThroughToday(targets: ChallengeTarget[]): number {
   );
 }
 
+/**
+ * Extra km (including rest-day runs) fills earlier shortfalls first.
+ * Same-day distance still counts toward "met on the day"; otherwise the day
+ * is treated as caught up when the overall pool covers the target.
+ */
+function scoreAthleteAgainstTargets(
+  totalKm: number,
+  runDayTargets: ChallengeTarget[],
+): { daysMet: number; daysShort: number; requiredKm: number; kmMissing: number } {
+  const targets = [...runDayTargets].sort((a, b) =>
+    a.challengeDate.localeCompare(b.challengeDate),
+  );
+  const requiredKm = Number(
+    targets.reduce((sum, target) => sum + target.distanceKm, 0).toFixed(2),
+  );
+
+  let bank = Math.max(0, totalKm);
+  let daysMet = 0;
+  let daysShort = 0;
+
+  for (const target of targets) {
+    const appliedKm = Number(Math.min(bank, target.distanceKm).toFixed(2));
+    bank = Number((bank - appliedKm).toFixed(2));
+    if (appliedKm + 0.05 >= target.distanceKm) daysMet += 1;
+    else if (appliedKm > 0) daysShort += 1;
+  }
+
+  return {
+    daysMet,
+    daysShort,
+    requiredKm,
+    kmMissing: Math.max(0, Number((requiredKm - totalKm).toFixed(2))),
+  };
+}
+
 function rankLeaderboard(runs: SharedRun[], targets: ChallengeTarget[]): LeaderboardEntry[] {
-  const targetByDate = new Map(targets.map((target) => [target.challengeDate, target]));
+  const today = todayIsoDate();
+  const runDayTargets = targets.filter(
+    (target) => target.distanceKm > 0 && target.challengeDate <= today,
+  );
   const requiredKm = requiredKmThroughToday(targets);
   const byAthlete = new Map<number, LeaderboardEntry>();
 
@@ -116,21 +154,20 @@ function rankLeaderboard(runs: SharedRun[], targets: ChallengeTarget[]): Leaderb
       current.lastRunAt = run.startDate;
     }
 
-    const target = targetByDate.get(activityToChallengeDate(run.startDate));
-    if (target && target.distanceKm > 0) {
-      if (run.distanceKm + 0.05 >= target.distanceKm) current.daysMet = (current.daysMet || 0) + 1;
-      else current.daysShort = (current.daysShort || 0) + 1;
-    }
-
     byAthlete.set(run.athleteId, current);
   }
 
   return [...byAthlete.values()]
-    .map((entry) => ({
-      ...entry,
-      requiredKm,
-      kmMissing: Math.max(0, Number((requiredKm - entry.totalDistanceKm).toFixed(2))),
-    }))
+    .map((entry) => {
+      const scored = scoreAthleteAgainstTargets(entry.totalDistanceKm, runDayTargets);
+      return {
+        ...entry,
+        daysMet: scored.daysMet,
+        daysShort: scored.daysShort,
+        requiredKm: scored.requiredKm,
+        kmMissing: scored.kmMissing,
+      };
+    })
     .sort((a, b) => {
       const metDiff = (b.daysMet || 0) - (a.daysMet || 0);
       if (metDiff !== 0) return metDiff;

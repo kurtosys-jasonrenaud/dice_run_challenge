@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { formatDate, fromIsoDate } from "../lib/challenge";
+import { allocateCatchUp, type DayCellStatus } from "../lib/catchUp";
 import {
   activityToChallengeDate,
   cleanOAuthUrl,
@@ -45,6 +46,14 @@ function TargetBadge({
   distanceKm: number;
   target: ChallengeTarget | undefined;
 }) {
+  if (!target || target.distanceKm <= 0 || target.type === "rest") {
+    return (
+      <span className="inline-flex rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.08em] text-primary">
+        Catch-up
+      </span>
+    );
+  }
+
   const result = evaluateTarget(distanceKm, target);
   return (
     <span
@@ -68,12 +77,27 @@ function targetSummary(target: ChallengeTarget | undefined): string {
   return `${target.distanceKm} km${dice}`;
 }
 
-type DayStatus = "met" | "short" | "miss";
+function cellLabel(status: DayCellStatus, sameDayKm: number, appliedKm: number): string {
+  if (status === "miss") return "–";
+  if (status === "caught-up") return appliedKm > 0 ? String(appliedKm) : "✓";
+  if (sameDayKm > 0) return String(sameDayKm);
+  return String(appliedKm);
+}
 
-function dayStatus(distanceKm: number, targetKm: number): DayStatus {
-  if (distanceKm <= 0) return "miss";
-  if (distanceKm + 0.05 >= targetKm) return "met";
-  return "short";
+function cellTitle(
+  status: DayCellStatus,
+  sameDayKm: number,
+  appliedKm: number,
+  targetKm: number,
+): string {
+  if (status === "met") return `${sameDayKm} / ${targetKm} km on the day`;
+  if (status === "caught-up") {
+    return sameDayKm > 0
+      ? `${sameDayKm} km on the day, covered to ${targetKm} km with catch-up`
+      : `Covered ${targetKm} km with catch-up`;
+  }
+  if (status === "short") return `${appliedKm} / ${targetKm} km (still short)`;
+  return `Missed ${targetKm} km`;
 }
 
 export function StravaBoard() {
@@ -135,6 +159,23 @@ export function StravaBoard() {
     }
     return map;
   }, [runs]);
+
+  const catchUpByAthlete = useMemo(() => {
+    const map = new Map<number, ReturnType<typeof allocateCatchUp>>();
+    for (const entry of leaderboard) {
+      const sameDayByDate = new Map<string, number>();
+      for (const target of runDayTargets) {
+        const distance =
+          distanceByAthleteDate.get(`${entry.athleteId}::${target.challengeDate}`) ?? 0;
+        if (distance > 0) sameDayByDate.set(target.challengeDate, distance);
+      }
+      map.set(
+        entry.athleteId,
+        allocateCatchUp(entry.totalDistanceKm, sameDayByDate, runDayTargets),
+      );
+    }
+    return map;
+  }, [leaderboard, runDayTargets, distanceByAthleteDate]);
 
   const queryMessage = useMemo(() => {
     const feedback = readOAuthFeedback();
@@ -408,8 +449,8 @@ export function StravaBoard() {
               <h3 className="font-display text-xl font-bold">Standings</h3>
             </div>
             <p className="mb-4 text-sm text-muted-foreground">
-              Ranked by challenge days met. Progress compares uploaded distance to the published
-              targets so far, so a little extra closes the gap.
+              Ranked by challenge days met. Extra kilometres, including rest-day runs, fill earlier
+              misses first.
             </p>
             {leaderboard.length === 0 ? (
               <p className="text-sm text-muted-foreground">
@@ -493,7 +534,8 @@ export function StravaBoard() {
           <Card className="lift-card p-5 sm:p-6">
             <h3 className="font-display text-xl font-bold">Daily results</h3>
             <p className="mt-1 text-sm text-muted-foreground">
-              Every published run day, met or missed. Weekend runs count on Saturday.
+              Published run days in order. Catch-up km covers earlier misses before later ones.
+              Weekend runs count on Saturday.
             </p>
             {runDayTargets.length === 0 || leaderboard.length === 0 ? (
               <p className="mt-4 text-sm text-muted-foreground">
@@ -527,50 +569,65 @@ export function StravaBoard() {
                       </tr>
                     </thead>
                     <tbody>
-                      {leaderboard.map((entry) => (
-                        <tr key={entry.athleteId} className="border-t border-border">
-                          <td className="sticky left-0 z-10 bg-card px-2 py-2 text-left">
-                            <div className="flex items-center gap-2">
-                              <img
-                                src={entry.athleteAvatar}
-                                alt=""
-                                className="size-7 shrink-0 rounded-full object-cover"
-                              />
-                              <span className="truncate text-xs font-semibold sm:text-sm">
-                                {entry.athleteName}
-                              </span>
-                            </div>
-                          </td>
-                          {runDayTargets.map((target) => {
-                            const distance =
-                              distanceByAthleteDate.get(
-                                `${entry.athleteId}::${target.challengeDate}`,
-                              ) ?? 0;
-                            const state = dayStatus(distance, target.distanceKm);
-                            return (
-                              <td key={target.challengeDate} className="px-1.5 py-2">
-                                <span
-                                  title={`${distance} / ${target.distanceKm} km`}
-                                  className={cn(
-                                    "mx-auto flex h-8 min-w-[2.25rem] items-center justify-center rounded-lg text-[11px] font-bold",
-                                    state === "met" && "bg-signal/25 text-ink",
-                                    state === "short" && "bg-destructive/15 text-destructive",
-                                    state === "miss" && "bg-muted text-muted-foreground",
-                                  )}
-                                >
-                                  {state === "miss" ? "–" : distance}
+                      {leaderboard.map((entry) => {
+                        const allocation = catchUpByAthlete.get(entry.athleteId);
+                        const byDate = new Map(
+                          (allocation?.days ?? []).map((day) => [day.challengeDate, day]),
+                        );
+                        return (
+                          <tr key={entry.athleteId} className="border-t border-border">
+                            <td className="sticky left-0 z-10 bg-card px-2 py-2 text-left">
+                              <div className="flex items-center gap-2">
+                                <img
+                                  src={entry.athleteAvatar}
+                                  alt=""
+                                  className="size-7 shrink-0 rounded-full object-cover"
+                                />
+                                <span className="truncate text-xs font-semibold sm:text-sm">
+                                  {entry.athleteName}
                                 </span>
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
+                              </div>
+                            </td>
+                            {runDayTargets.map((target) => {
+                              const day = byDate.get(target.challengeDate);
+                              const status = day?.status ?? "miss";
+                              const sameDayKm = day?.sameDayKm ?? 0;
+                              const appliedKm = day?.appliedKm ?? 0;
+                              return (
+                                <td key={target.challengeDate} className="px-1.5 py-2">
+                                  <span
+                                    title={cellTitle(
+                                      status,
+                                      sameDayKm,
+                                      appliedKm,
+                                      target.distanceKm,
+                                    )}
+                                    className={cn(
+                                      "mx-auto flex h-8 min-w-[2.25rem] items-center justify-center rounded-lg text-[11px] font-bold",
+                                      status === "met" && "bg-signal/25 text-ink",
+                                      status === "caught-up" && "bg-primary/15 text-primary",
+                                      status === "short" &&
+                                        "bg-destructive/15 text-destructive",
+                                      status === "miss" && "bg-muted text-muted-foreground",
+                                    )}
+                                  >
+                                    {cellLabel(status, sameDayKm, appliedKm)}
+                                  </span>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
                 <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="size-3 rounded bg-signal/25" /> Met
+                    <span className="size-3 rounded bg-signal/25" /> Met on the day
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="size-3 rounded bg-primary/15" /> Caught up
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="size-3 rounded bg-destructive/15" /> Short
@@ -586,7 +643,7 @@ export function StravaBoard() {
           <Card className="lift-card p-5 sm:p-6">
             <h3 className="font-display text-xl font-bold">Recent activity</h3>
             <p className="mt-1 text-sm text-muted-foreground">
-              Latest uploads, checked against the published office target for that day.
+              Rest-day and no-target runs count as catch-up toward earlier misses.
             </p>
             {runs.length === 0 ? (
               <p className="mt-4 text-sm text-muted-foreground">No runs uploaded yet.</p>
