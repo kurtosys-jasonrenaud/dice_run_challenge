@@ -8,7 +8,7 @@ import {
   Trophy,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { formatDate } from "../lib/challenge";
+import { formatDate, fromIsoDate } from "../lib/challenge";
 import {
   activityToChallengeDate,
   cleanOAuthUrl,
@@ -68,6 +68,14 @@ function targetSummary(target: ChallengeTarget | undefined): string {
   return `${target.distanceKm} km${dice}`;
 }
 
+type DayStatus = "met" | "short" | "miss";
+
+function dayStatus(distanceKm: number, targetKm: number): DayStatus {
+  if (distanceKm <= 0) return "miss";
+  if (distanceKm + 0.05 >= targetKm) return "met";
+  return "short";
+}
+
 export function StravaBoard() {
   const [status, setStatus] = useState<Status>("loading");
   const [message, setMessage] = useState<string | null>(null);
@@ -104,6 +112,29 @@ export function StravaBoard() {
 
   const todayTarget = targetsByDate.get(todayIso);
   const tomorrowTarget = targetsByDate.get(tomorrowIso);
+
+  const runDayTargets = useMemo(
+    () =>
+      targets
+        .filter((target) => target.distanceKm > 0 && target.challengeDate <= todayIso)
+        .sort((a, b) => a.challengeDate.localeCompare(b.challengeDate)),
+    [targets, todayIso],
+  );
+
+  const requiredKm = useMemo(
+    () => Number(runDayTargets.reduce((sum, target) => sum + target.distanceKm, 0).toFixed(2)),
+    [runDayTargets],
+  );
+
+  const distanceByAthleteDate = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const run of runs) {
+      const date = activityToChallengeDate(run.startDate);
+      const key = `${run.athleteId}::${date}`;
+      map.set(key, Number(((map.get(key) ?? 0) + run.distanceKm).toFixed(2)));
+    }
+    return map;
+  }, [runs]);
 
   const queryMessage = useMemo(() => {
     const feedback = readOAuthFeedback();
@@ -261,7 +292,8 @@ export function StravaBoard() {
           </p>
         </Card>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-[1.05fr_0.95fr]">
+        <div className="space-y-6">
+          <div className="grid gap-6 lg:grid-cols-[1.05fr_0.95fr]">
           <Card className="lift-card p-5 sm:p-6">
             <p className="eyebrow">Your Strava</p>
             <h3 className="mt-2 font-display text-xl font-bold">Connect and upload</h3>
@@ -370,100 +402,227 @@ export function StravaBoard() {
             )}
           </Card>
 
-          <div className="space-y-6">
-            <Card className="lift-card p-5 sm:p-6">
-              <div className="mb-4 flex items-center gap-2">
-                <Trophy className="size-5 text-primary" />
-                <h3 className="font-display text-xl font-bold">Leaderboard</h3>
-              </div>
-              <p className="mb-4 text-sm text-muted-foreground">
-                Catch up by running a little extra. Missing km is the gap between published targets so
-                far and your uploaded total.
+          <Card className="lift-card p-5 sm:p-6">
+            <div className="mb-4 flex items-center gap-2">
+              <Trophy className="size-5 text-primary" />
+              <h3 className="font-display text-xl font-bold">Standings</h3>
+            </div>
+            <p className="mb-4 text-sm text-muted-foreground">
+              Ranked by challenge days met. Progress compares uploaded distance to the published
+              targets so far, so a little extra closes the gap.
+            </p>
+            {leaderboard.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No uploaded runs yet. Be the first to add one.
               </p>
-              {leaderboard.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  No uploaded runs yet. Be the first to add one.
-                </p>
-              ) : (
-                <ol className="space-y-3">
-                  {leaderboard.map((entry, index) => {
-                    const daysMet = entry.daysMet || 0;
-                    const missing = entry.kmMissing ?? 0;
-                    return (
-                      <li
-                        key={entry.athleteId}
-                        className="flex items-center gap-3 rounded-2xl bg-muted/65 px-3 py-3"
-                      >
-                        <span className="grid size-8 place-items-center rounded-full bg-ink font-display text-sm font-black text-white">
-                          {index + 1}
-                        </span>
-                        <img
-                          src={entry.athleteAvatar}
-                          alt=""
-                          className="size-10 rounded-full object-cover"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate font-semibold">{entry.athleteName}</p>
-                          <p className="text-xs text-muted-foreground">
-                            {daysMet} day{daysMet === 1 ? "" : "s"} met
-                            {" · "}
-                            {missing > 0 ? (
-                              <span className="font-semibold text-destructive">
-                                {missing} km to catch up
-                              </span>
-                            ) : (
-                              <span className="font-semibold text-primary">caught up</span>
-                            )}
-                          </p>
-                        </div>
-                        <p className="text-sm font-bold">{entry.totalDistanceKm} km</p>
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-            </Card>
-
-            <Card className="lift-card p-5 sm:p-6">
-              <h3 className="font-display text-xl font-bold">Recent uploads</h3>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Checked against the published office target for that challenge day.
-              </p>
-              {runs.length === 0 ? (
-                <p className="mt-4 text-sm text-muted-foreground">No runs uploaded yet.</p>
-              ) : (
-                <ul className="mt-4 space-y-3">
-                  {runs.map((run) => {
-                    const target = targetsByDate.get(activityToChallengeDate(run.startDate));
-                    return (
-                      <li key={run.id} className="rounded-2xl border border-border px-4 py-3">
-                        <div className="flex items-start gap-3">
-                          <img
-                            src={run.athleteAvatar}
-                            alt=""
-                            className="size-10 rounded-full object-cover"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="font-semibold">{run.name}</p>
-                            <p className="text-xs text-muted-foreground">
-                              {run.athleteName} · {run.type} · {formatDateLabel(run.startDate)}
-                            </p>
-                            <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
-                              <span className="font-bold text-primary">{run.distanceKm} km</span>
-                              <span className="text-muted-foreground">
-                                {formatMovingTime(run.movingTimeSec)}
-                              </span>
-                              <TargetBadge distanceKm={run.distanceKm} target={target} />
+            ) : (
+              <div className="-mx-1 overflow-x-auto">
+                <table className="w-full min-w-[22rem] border-collapse text-sm">
+                  <thead>
+                    <tr className="text-left text-[11px] font-bold uppercase tracking-[0.1em] text-muted-foreground">
+                      <th className="px-1 pb-3">#</th>
+                      <th className="px-1 pb-3">Runner</th>
+                      <th className="px-1 pb-3 text-center">Met</th>
+                      <th className="px-1 pb-3">Progress</th>
+                      <th className="px-1 pb-3 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {leaderboard.map((entry, index) => {
+                      const daysMet = entry.daysMet || 0;
+                      const missing = entry.kmMissing ?? 0;
+                      const required = entry.requiredKm ?? requiredKm;
+                      const percent = required
+                        ? Math.min(100, Math.round((entry.totalDistanceKm / required) * 100))
+                        : 100;
+                      return (
+                        <tr key={entry.athleteId} className="border-t border-border align-top">
+                          <td className="px-1 py-3">
+                            <span className="grid size-7 place-items-center rounded-full bg-ink font-display text-xs font-black text-white">
+                              {index + 1}
+                            </span>
+                          </td>
+                          <td className="px-1 py-3">
+                            <div className="flex items-center gap-2">
+                              <img
+                                src={entry.athleteAvatar}
+                                alt=""
+                                className="size-8 shrink-0 rounded-full object-cover"
+                              />
+                              <span className="truncate font-semibold">{entry.athleteName}</span>
                             </div>
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </Card>
+                          </td>
+                          <td className="px-1 py-3 text-center font-semibold">{daysMet}</td>
+                          <td className="px-1 py-3">
+                            <div className="min-w-[8rem]">
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                                <div
+                                  className={cn(
+                                    "h-full rounded-full",
+                                    missing > 0 ? "bg-primary" : "bg-signal",
+                                  )}
+                                  style={{ width: `${percent}%` }}
+                                />
+                              </div>
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                {entry.totalDistanceKm} / {required} km
+                                {" · "}
+                                {missing > 0 ? (
+                                  <span className="font-semibold text-destructive">
+                                    {missing} km behind
+                                  </span>
+                                ) : (
+                                  <span className="font-semibold text-primary">caught up</span>
+                                )}
+                              </p>
+                            </div>
+                          </td>
+                          <td className="px-1 py-3 text-right font-bold">
+                            {entry.totalDistanceKm} km
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
           </div>
+
+          <Card className="lift-card p-5 sm:p-6">
+            <h3 className="font-display text-xl font-bold">Daily results</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Every published run day, met or missed. Weekend runs count on Saturday.
+            </p>
+            {runDayTargets.length === 0 || leaderboard.length === 0 ? (
+              <p className="mt-4 text-sm text-muted-foreground">
+                No published run days with uploads yet.
+              </p>
+            ) : (
+              <>
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full border-collapse text-center text-sm">
+                    <thead>
+                      <tr>
+                        <th className="sticky left-0 z-10 bg-card px-2 pb-3 text-left text-[11px] font-bold uppercase tracking-[0.1em] text-muted-foreground">
+                          Runner
+                        </th>
+                        {runDayTargets.map((target) => {
+                          const date = fromIsoDate(target.challengeDate);
+                          return (
+                            <th key={target.challengeDate} className="px-1.5 pb-3">
+                              <span className="block text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                                {formatDate(date, { weekday: "short" })}
+                              </span>
+                              <span className="block text-xs font-bold">
+                                {formatDate(date, { day: "numeric" })}
+                              </span>
+                              <span className="block text-[10px] text-muted-foreground">
+                                {target.distanceKm}k
+                              </span>
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {leaderboard.map((entry) => (
+                        <tr key={entry.athleteId} className="border-t border-border">
+                          <td className="sticky left-0 z-10 bg-card px-2 py-2 text-left">
+                            <div className="flex items-center gap-2">
+                              <img
+                                src={entry.athleteAvatar}
+                                alt=""
+                                className="size-7 shrink-0 rounded-full object-cover"
+                              />
+                              <span className="truncate text-xs font-semibold sm:text-sm">
+                                {entry.athleteName}
+                              </span>
+                            </div>
+                          </td>
+                          {runDayTargets.map((target) => {
+                            const distance =
+                              distanceByAthleteDate.get(
+                                `${entry.athleteId}::${target.challengeDate}`,
+                              ) ?? 0;
+                            const state = dayStatus(distance, target.distanceKm);
+                            return (
+                              <td key={target.challengeDate} className="px-1.5 py-2">
+                                <span
+                                  title={`${distance} / ${target.distanceKm} km`}
+                                  className={cn(
+                                    "mx-auto flex h-8 min-w-[2.25rem] items-center justify-center rounded-lg text-[11px] font-bold",
+                                    state === "met" && "bg-signal/25 text-ink",
+                                    state === "short" && "bg-destructive/15 text-destructive",
+                                    state === "miss" && "bg-muted text-muted-foreground",
+                                  )}
+                                >
+                                  {state === "miss" ? "–" : distance}
+                                </span>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="size-3 rounded bg-signal/25" /> Met
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="size-3 rounded bg-destructive/15" /> Short
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="size-3 rounded bg-muted" /> Missed
+                  </span>
+                </div>
+              </>
+            )}
+          </Card>
+
+          <Card className="lift-card p-5 sm:p-6">
+            <h3 className="font-display text-xl font-bold">Recent activity</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Latest uploads, checked against the published office target for that day.
+            </p>
+            {runs.length === 0 ? (
+              <p className="mt-4 text-sm text-muted-foreground">No runs uploaded yet.</p>
+            ) : (
+              <ul className="mt-3 divide-y divide-border">
+                {runs.map((run) => {
+                  const target = targetsByDate.get(activityToChallengeDate(run.startDate));
+                  return (
+                    <li key={run.id} className="flex items-center gap-3 py-3">
+                      <img
+                        src={run.athleteAvatar}
+                        alt=""
+                        className="size-9 shrink-0 rounded-full object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold">
+                          {run.athleteName}
+                          <span className="font-normal text-muted-foreground">
+                            {" · "}
+                            {run.name}
+                          </span>
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {formatDateLabel(run.startDate)} · {formatMovingTime(run.movingTimeSec)}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-sm font-bold text-primary">
+                        {run.distanceKm} km
+                      </span>
+                      <TargetBadge distanceKm={run.distanceKm} target={target} />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
         </div>
       )}
     </section>
