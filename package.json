@@ -19,7 +19,7 @@
     "@tailwindcss/vite": "4.1.14",
     "class-variance-authority": "latest",
     "clsx": "latest",
-    "hono": "^4.10.4",
+    "hono": "^4.13.1",
     "lucide-react": "latest",
     "react": "latest",
     "react-dom": "latest",
